@@ -9,6 +9,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
@@ -20,8 +21,7 @@ find_package(tf2_sensor_msgs REQUIRED)
 find_package(PCL REQUIRED COMPONENTS common filters)
 find_package(Eigen3 REQUIRED)
 
-include_directories(${PCL_INCLUDE_DIRS})
-include_directories(${EIGEN3_INCLUDE_DIR})
+include_directories(SYSTEM ${PCL_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIR})
 add_definitions(${PCL_DEFINITIONS})
 
 add_executable(obstacle_detection src/obstacle_detection.cpp)
@@ -38,6 +38,28 @@ ament_target_dependencies(
   tf2
   tf2_ros
   tf2_sensor_msgs
+)
+
+add_executable(dual_imu_ekf src/dual_imu_ekf.cpp)
+ament_target_dependencies(
+  dual_imu_ekf
+  rclcpp
+  geometry_msgs
+  sensor_msgs
+  tf2
+  tf2_ros
+)
+
+add_executable(pointcloud_merger src/pointcloud_merger.cpp)
+target_link_libraries(pointcloud_merger ${PCL_LIBRARIES})
+ament_target_dependencies(
+  pointcloud_merger
+  rclcpp
+  geometry_msgs
+  sensor_msgs
+  pcl_conversions
+  tf2
+  tf2_ros
 )
 
 if(BUILD_TESTING)
@@ -64,7 +86,7 @@ install(DIRECTORY rviz/
   DESTINATION share/${PROJECT_NAME}/rviz
 )
 
-install(TARGETS obstacle_detection
+install(TARGETS obstacle_detection dual_imu_ekf pointcloud_merger
   DESTINATION lib/${PROJECT_NAME}
 )
 

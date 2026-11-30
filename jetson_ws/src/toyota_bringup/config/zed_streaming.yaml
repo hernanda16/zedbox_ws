@@ -14,3 +14,9 @@
       # This repo: COMPACT = 448x256, 4x the points of REDUCED (224x128).
       # Capture is 1080p; this is deliberately not a full 1080p point cloud.
       point_cloud_res: 'COMPACT'
+      # Optional ZED SDK >= 5.3 GPU-side voxelization to further cut local CPU/IPC load:
+      # voxel_point_cloud: true
+      # voxel_size_mm: 150.0
+    sensors:
+      publish_imu: true
+      sensors_pub_rate: 200.0

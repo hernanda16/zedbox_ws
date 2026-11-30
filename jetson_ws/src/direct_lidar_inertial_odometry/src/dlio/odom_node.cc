@@ -19,11 +19,11 @@ int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
     auto node = std::make_shared<dlio::OdomNode>();
-    // The LiDAR callback may wait for a newer IMU sample, so a second executor
-    // thread must remain available. Capping this prevents each executor worker
-    // from retaining its own large OpenMP worker pool.
+    // Multi-source point cloud callbacks + IMU callbacks + GICP fusion loop
+    // run concurrently; 4 threads keep IMU integration responsive without
+    // spawning excessive per-worker OpenMP pools.
     rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),
-                                                      2);
+                                                      4);
     executor.add_node(node);
     executor.spin();
   } catch (const std::exception &error) {

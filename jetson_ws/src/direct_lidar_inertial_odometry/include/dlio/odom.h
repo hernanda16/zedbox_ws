@@ -20,7 +20,13 @@
 #include <nav_msgs/msg/path.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <tf2/time.h>
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/transform_listener.h>
+
+#include <cstdint>
+#include <unordered_map>
 
 // BOOST
 #include <boost/algorithm/string.hpp>
@@ -53,6 +59,13 @@ private:
   void getParams();
 
   void callbackPointCloud(const sensor_msgs::msg::PointCloud2::SharedPtr pc);
+  void callbackMultiPointCloud(
+      std::size_t source_idx,
+      const sensor_msgs::msg::PointCloud2::SharedPtr pc);
+  void callbackMultiSourceFusion();
+  void processCurrentScan(double start_wall_sec);
+  bool getCachedTransformToBaseLink(const std::string &source_frame,
+                                    Eigen::Matrix4f &T_out);
   void callbackImu(const sensor_msgs::msg::Imu::SharedPtr imu);
 
   void publishPose();
@@ -114,11 +127,15 @@ private:
   void debug();
 
   rclcpp::TimerBase::SharedPtr publish_timer;
+  rclcpp::TimerBase::SharedPtr fusion_timer;
 
   // Subscribers
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr lidar_sub;
+  std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr>
+      multi_lidar_subs;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub;
-  rclcpp::CallbackGroup::SharedPtr lidar_cb_group, imu_cb_group;
+  rclcpp::CallbackGroup::SharedPtr lidar_cb_group, multi_lidar_cb_group,
+      imu_cb_group;
 
   // Publishers
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub;
@@ -130,6 +147,22 @@ private:
 
   // TF
   std::shared_ptr<tf2_ros::TransformBroadcaster> br;
+  tf2_ros::Buffer tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  std::mutex tf_cache_mutex_;
+  std::unordered_map<std::string, Eigen::Matrix4f> tf_cache_;
+
+  // Multi-source point cloud buffers
+  struct SourceCloud {
+    pcl::PointCloud<PointType>::ConstPtr cloud;
+    rclcpp::Time stamp{0, 0, RCL_ROS_TIME};
+    rclcpp::Time rx_time{0, 0, RCL_ROS_TIME};
+    std::uint64_t seq = 0;
+    bool valid = false;
+  };
+  std::mutex sources_mutex_;
+  std::vector<SourceCloud> source_clouds_;
+  std::vector<std::uint64_t> last_fused_seqs_;
 
   // ROS Msgs
   nav_msgs::msg::Odometry odom_ros;
@@ -352,6 +385,20 @@ private:
 
   bool vf_use_;
   double vf_res_;
+  double min_range_;
+  double max_range_;
+  double per_source_voxel_res_;
+  int max_points_per_scan_;
+
+  // Multi-source & TF parameters
+  std::vector<std::string> pointcloud_topics_;
+  bool use_tf_extrinsics_;
+  bool publish_extrinsic_tf_;
+  double fusion_rate_;
+  double fusion_max_age_;
+  int fusion_min_sources_;
+  bool fusion_motion_compensate_;
+  double fusion_max_clock_skew_;
 
   bool imu_calibrate_;
   bool calibrate_gyro_;

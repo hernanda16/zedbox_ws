@@ -1,0 +1,70 @@
+###########################################################
+# Multi-Camera Virtual 3D LiDAR DLIO Parameters
+# Tuned to thin dense depth-camera clouds to LiDAR-like density
+###########################################################
+
+/**:
+  ros__parameters:
+    use_sim_time: false
+    frames/odom: odom
+    frames/baselink: base_link
+    frames/lidar: base_link
+    frames/imu: base_link
+    # Do not broadcast baselink->lidar/imu TFs; validated static TFs come from
+    # zedbox.launch.py and ZED robot_state_publishers.
+    frames/publishExtrinsicTf: false
+
+    odom/odom_frame: odom
+    map/waitUntilMove: true
+    map/dense/filtered: true
+    map/sparse/leafSize: 0.20
+
+    odom/gravity: 9.80665
+    odom/computeTimeOffset: false
+
+    odom/imu/approximateGravity: true
+    odom/imu/calibration/gyro: true
+    odom/imu/calibration/accel: true
+    odom/imu/calibration/time: 3.0
+    odom/imu/bufferSize: 5000
+
+    # Depth-camera -> LiDAR-like preprocessing:
+    # - Spherical min/max range discards noisy far stereo depth.
+    # - Per-source 0.15 m voxel thins each camera immediately on arrival.
+    # - Combined 0.20 m voxel produces clean, uniform 3D LiDAR-like scan density.
+    odom/preprocessing/minRange: 0.4
+    odom/preprocessing/maxRange: 10.0
+    odom/preprocessing/perSourceVoxelRes: 0.15
+    odom/preprocessing/cropBoxFilter/size: 0.4
+    odom/preprocessing/voxelFilter/res: 0.20
+    odom/preprocessing/maxPointsPerScan: 12000
+
+    odom/keyframe/threshD: 0.75
+    odom/keyframe/threshR: 30.0
+
+    odom/submap/keyframe/knn: 10
+    odom/submap/keyframe/kcv: 10
+    odom/submap/keyframe/kcc: 10
+    odom/gicp/minNumPoints: 64
+    odom/gicp/numThreads: 4
+    odom/gicp/kCorrespondences: 16
+    odom/gicp/maxCorrespondenceDistance: 0.5
+    odom/gicp/maxIterations: 32
+    odom/gicp/transformationEpsilon: 0.01
+    odom/gicp/rotationEpsilon: 0.01
+    odom/gicp/initLambdaFactor: 1e-9
+
+    # Terminal dashboard period in seconds. Set <= 0 to disable.
+    odom/debug/printPeriod: 5.0
+
+    # Bound and throttle the growing nav_msgs/Path message.
+    odom/path/maxPoses: 50000
+    odom/path/publishPeriod: 1.0
+
+    odom/geo/Kp: 4.5
+    odom/geo/Kv: 11.25
+    odom/geo/Kq: 4.0
+    odom/geo/Kab: 2.25
+    odom/geo/Kgb: 1.0
+    odom/geo/abias_max: 5.0
+    odom/geo/gbias_max: 0.5

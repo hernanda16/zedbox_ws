@@ -1,0 +1,52 @@
+###########################################################
+# Multi-Camera Virtual 3D LiDAR DLIO Configuration
+# (ZED Box hub: 2x ZED X + optional Jetson Orbbec + RealSense)
+###########################################################
+
+/**:
+  ros__parameters:
+
+    version: 1.1.1
+
+    # Depth cameras have bounded max range (~5-10 m), so keep correspondence
+    # distance and keyframe thresholds explicit rather than auto-shrinking.
+    adaptive: false
+
+    pointcloud/deskew: false
+    pointcloud/voxelize: true
+    pointcloud/useTfExtrinsics: true
+
+    # Multi-source point cloud inputs (1 to N cameras, transformed via TF2 to
+    # base_link). Works immediately for the 2-ZED trial when Jetson Orin is off
+    # because minSources=1; automatically fuses /jetson/lidar_cloud once Orin
+    # streams 30 Hz Orbbec clouds over Zenoh.
+    pointcloud/topics:
+      - /zed_01/zed_node/point_cloud/cloud_registered
+      - /zed_02/zed_node/point_cloud/cloud_registered
+      - /jetson/lidar_cloud
+      # - /realsense/depth/color/points  # Uncomment when RealSense is enabled
+
+    pointcloud/fusion/rate: 10.0
+    pointcloud/fusion/maxAge: 0.25
+    pointcloud/fusion/minSources: 1
+    pointcloud/fusion/motionCompensate: true
+    pointcloud/fusion/maxClockSkew: 0.5
+
+    # Fused IMU (/zed_rig/imu/fused) is already transformed into base_link with
+    # gravity preserved; DLIO calibrates residual mean bias during the first 3s.
+    imu/calibration: true
+    imu/intrinsics/accel/bias: [ 0.0, 0.0, 0.0 ]
+    imu/intrinsics/accel/sm:   [ 1.,  0.,  0.,
+                                 0.,  1.,  0.,
+                                 0.,  0.,  1. ]
+    imu/intrinsics/gyro/bias: [ 0.0, 0.0, 0.0 ]
+
+    # Identity extrinsics: both fused IMU and TF2-transformed clouds are in base_link.
+    extrinsics/baselink2imu/t: [ 0.,  0.,  0.0 ]
+    extrinsics/baselink2imu/R: [ 1.,  0.,  0.,
+                                 0.,  1.,  0.,
+                                 0.,  0.,  1. ]
+    extrinsics/baselink2lidar/t: [ 0.,  0.,  0.0 ]
+    extrinsics/baselink2lidar/R: [ 1.,  0.,  0.,
+                                   0.,  1.,  0.,
+                                   0.,  0.,  1. ]

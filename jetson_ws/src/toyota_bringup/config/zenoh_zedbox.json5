@@ -17,9 +17,13 @@
                     "^/realsense/depth/color/points$",
                     "^/realsense/color/image_raw$",
                     "^/realsense/color/camera_info$",
+                    "^/dlio/odom_node/odom$",
                     "^/tf_static$"
                 ],
-                "subscribers": []
+                "subscribers": [
+                    "^/jetson/lidar_cloud$",
+                    "^/tf_static$"
+                ]
             }
         }
     }

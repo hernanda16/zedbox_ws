@@ -1,0 +1,45 @@
+/**:
+  ros__parameters:
+    imu_topics:
+      - /zed_01/zed_node/imu/data
+      - /zed_02/zed_node/imu/data
+    output_topic: /zed_rig/imu/fused
+    target_frame: base_link
+
+    # Match 200 Hz ZED IMU publishing while enforcing strictly monotonic stamps.
+    max_publish_rate: 200.0
+    imu_timeout_sec: 0.25
+
+    # Process noise spectral densities (per second).
+    # Keep gyro/accel Q responsive so real vehicle maneuvers have minimal lag;
+    # keep relative bias Q small to track slow thermal bias drift between IMUs.
+    process_noise_gyro: 15.0
+    process_noise_accel: 120.0
+    process_noise_rel_gyro_bias: 1.0e-5
+    process_noise_rel_accel_bias: 1.0e-4
+
+    # Realistic MEMS + vibration/mounting variance floors (ZED SDK reports very
+    # tight datasheet covariance that would otherwise trigger false outliers).
+    default_gyro_var: 4.0e-4
+    default_accel_var: 2.5e-2
+    min_gyro_var: 1.0e-4
+    min_accel_var: 1.0e-2
+    min_predict_dt: 0.002
+
+    # Rigid-body lever-arm compensation from zed_0i_imu_link to base_link.
+    enable_lever_arm_compensation: true
+    ang_accel_lpf_alpha: 0.15
+
+    # Soft Huber covariance inflation for vibration spikes + physical sanity caps.
+    huber_chi2_threshold: 25.0
+    max_huber_scale: 25.0
+    max_valid_gyro: 35.0
+    max_valid_accel: 80.0
+    warmup_updates: 100
+
+    # Safety clamps on estimated relative bias between IMU 1 and IMU 2.
+    max_rel_gyro_bias: 0.2
+    max_rel_accel_bias: 1.5
+
+    # Mild gravity tilt correction for published orientation quaternion.
+    attitude_gravity_gain: 0.02

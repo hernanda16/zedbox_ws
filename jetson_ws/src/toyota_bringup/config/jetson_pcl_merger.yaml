@@ -1,0 +1,25 @@
+# Edge point cloud merger for Jetson Orin (2x Orbbec Astra Pro Plus -> Zenoh).
+# Publishes a compact, LiDAR-like XYZ-only cloud at 30 Hz matching ZED cadence.
+/**:
+  ros__parameters:
+    input_topics:
+      - /astra_01/depth_registered/points
+      - /astra_02/depth_registered/points
+    output_topic: /jetson/lidar_cloud
+    target_frame: base_link
+
+    # Match ZED 30 Hz camera stream while skipping duplicate/stale frames.
+    publish_rate: 30.0
+    max_age_sec: 0.25
+    min_sources: 1
+
+    # Orbbec Astra Pro Plus reliable depth envelope & LiDAR-like voxelization.
+    min_range: 0.4
+    max_range: 5.5
+    enable_z_filter: false
+    min_z: -2.0
+    max_z: 3.0
+    per_source_voxel_size: 0.15
+    voxel_size: 0.15
+    max_points: 10000
+    use_best_effort_sub: false

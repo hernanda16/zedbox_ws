@@ -11,13 +11,17 @@
     "plugins": {
         "ros2dds": {
             "allow": {
-                "publishers": [],
+                "publishers": [
+                    "^/jetson/lidar_cloud$",
+                    "^/tf_static$"
+                ],
                 "subscribers": [
                     "^/zed_01/zed_node/point_cloud/cloud_registered$",
                     "^/zed_02/zed_node/point_cloud/cloud_registered$",
                     "^/realsense/depth/color/points$",
                     "^/realsense/color/image_raw$",
                     "^/realsense/color/camera_info$",
+                    "^/dlio/odom_node/odom$",
                     "^/tf_static$"
                 ]
             }

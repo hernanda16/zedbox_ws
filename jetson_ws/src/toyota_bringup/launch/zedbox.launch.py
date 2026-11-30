@@ -3,6 +3,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -33,6 +34,7 @@ def generate_launch_description():
             'publish_urdf': 'true',
             'publish_tf': 'false',
             'publish_map_tf': 'false',
+            'publish_imu_tf': 'true',
             'use_sim_time': 'false',
             'ros_params_override_path': LaunchConfiguration('zed_config'),
         }.items(),
@@ -48,6 +50,7 @@ def generate_launch_description():
             'publish_urdf': 'true',
             'publish_tf': 'false',
             'publish_map_tf': 'false',
+            'publish_imu_tf': 'true',
             'use_sim_time': 'false',
             'ros_params_override_path': LaunchConfiguration('zed_config'),
         }.items(),
@@ -186,6 +189,35 @@ def generate_launch_description():
         ],
     )
 
+    action_imu_ekf = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bringup_share, 'launch', 'dual_imu_ekf.launch.py')
+        ),
+        condition=IfCondition(LaunchConfiguration('use_imu_ekf')),
+        launch_arguments={
+            'config_file': LaunchConfiguration('imu_ekf_config'),
+            'use_sim_time': 'false',
+        }.items(),
+    )
+
+    action_pcl_merger = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bringup_share, 'launch', 'pcl_merger.launch.py')
+        ),
+        condition=IfCondition(LaunchConfiguration('use_pcl_merger')),
+        launch_arguments={
+            'config_file': LaunchConfiguration('pcl_merger_config'),
+            'use_sim_time': 'false',
+        }.items(),
+    )
+
+    action_dlio = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bringup_share, 'launch', 'dlio_multicam.launch.py')
+        ),
+        condition=IfCondition(LaunchConfiguration('use_dlio')),
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             'zenoh_config',
@@ -202,16 +234,50 @@ def generate_launch_description():
             default_value=os.path.join(bringup_share, 'config', 'realsense_streaming.yaml'),
             description='D455 stream profiles and point cloud filter parameters',
         ),
-        action_zenoh,
+        DeclareLaunchArgument(
+            'use_imu_ekf',
+            default_value='true',
+            choices=['true', 'false'],
+            description='Launch dual_imu_ekf to fuse zed_01 and zed_02 IMUs into /zed_rig/imu/fused',
+        ),
+        DeclareLaunchArgument(
+            'imu_ekf_config',
+            default_value=os.path.join(bringup_share, 'config', 'dual_imu_ekf.yaml'),
+            description='YAML config for dual_imu_ekf',
+        ),
+        DeclareLaunchArgument(
+            'use_pcl_merger',
+            default_value='false',
+            choices=['true', 'false'],
+            description='Optionally launch local ZED pointcloud_merger -> /zedbox/lidar_cloud',
+        ),
+        DeclareLaunchArgument(
+            'pcl_merger_config',
+            default_value=os.path.join(bringup_share, 'config', 'zedbox_pcl_merger.yaml'),
+            description='YAML config for optional ZED Box pointcloud_merger',
+        ),
+        DeclareLaunchArgument(
+            'use_dlio',
+            default_value='false',
+            choices=['true', 'false'],
+            description='Optionally launch multi-camera DLIO alongside ZED Box bringup',
+        ),
+
+        # action_zenoh,
+
         tf_camera_1_to_base_link,
         tf_camera_2_to_base_link,
         tf_realsense_to_base_link,
+        # tf_fovl_camera_1,
+        # tf_fovr_camera_1,
+        # tf_fovl_camera_2,
+        # tf_fovr_camera_2,
+
         GroupAction(actions=[action_camera_1], scoped=True),
         GroupAction(actions=[action_camera_2], scoped=True),
         # GroupAction(actions=[action_realsense], scoped=True),
 
-        tf_fovl_camera_1,
-        tf_fovr_camera_1,
-        tf_fovl_camera_2,
-        tf_fovr_camera_2,
+        action_imu_ekf,
+        action_pcl_merger,
+        action_dlio,
     ])

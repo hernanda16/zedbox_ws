@@ -1,0 +1,23 @@
+# Optional local point cloud merger on ZED Box (2x ZED X -> single base_link cloud).
+# Useful for obstacle_detection, RViz visualization, or single-topic consumers.
+/**:
+  ros__parameters:
+    input_topics:
+      - /zed_01/zed_node/point_cloud/cloud_registered
+      - /zed_02/zed_node/point_cloud/cloud_registered
+    output_topic: /zedbox/lidar_cloud
+    target_frame: base_link
+
+    publish_rate: 30.0
+    max_age_sec: 0.25
+    min_sources: 1
+
+    min_range: 0.5
+    max_range: 10.0
+    enable_z_filter: false
+    min_z: -2.0
+    max_z: 3.0
+    per_source_voxel_size: 0.15
+    voxel_size: 0.15
+    max_points: 12000
+    use_best_effort_sub: false

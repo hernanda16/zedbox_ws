@@ -13,11 +13,15 @@
 #include "dlio/odom.h"
 #include "dlio/utils.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <queue>
 
 #include "rclcpp/qos.hpp"
 
-dlio::OdomNode::OdomNode() : Node("dlio_odom_node") {
+dlio::OdomNode::OdomNode()
+    : Node("dlio_odom_node"), tf_buffer_(this->get_clock()) {
 
   this->getParams();
 
@@ -42,15 +46,51 @@ dlio::OdomNode::OdomNode() : Node("dlio_odom_node") {
   this->last_debug_print_time_ = -std::numeric_limits<double>::infinity();
   this->last_path_publish_time_ = -std::numeric_limits<double>::infinity();
 
+  this->tf_listener_ =
+      std::make_shared<tf2_ros::TransformListener>(this->tf_buffer_);
+
   this->lidar_cb_group =
       this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
-  auto lidar_sub_opt = rclcpp::SubscriptionOptions();
-  lidar_sub_opt.callback_group = this->lidar_cb_group;
-  this->lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-      "pointcloud", 1,
-      std::bind(&dlio::OdomNode::callbackPointCloud, this,
-                std::placeholders::_1),
-      lidar_sub_opt);
+  if (this->pointcloud_topics_.empty()) {
+    auto lidar_sub_opt = rclcpp::SubscriptionOptions();
+    lidar_sub_opt.callback_group = this->lidar_cb_group;
+    this->lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "pointcloud", 1,
+        std::bind(&dlio::OdomNode::callbackPointCloud, this,
+                  std::placeholders::_1),
+        lidar_sub_opt);
+  } else {
+    this->multi_lidar_cb_group =
+        this->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    this->source_clouds_.resize(this->pointcloud_topics_.size());
+    this->last_fused_seqs_.assign(this->pointcloud_topics_.size(), 0);
+
+    auto multi_sub_opt = rclcpp::SubscriptionOptions();
+    multi_sub_opt.callback_group = this->multi_lidar_cb_group;
+    for (std::size_t idx = 0; idx < this->pointcloud_topics_.size(); ++idx) {
+      auto sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+          this->pointcloud_topics_[idx], 1,
+          [this, idx](const sensor_msgs::msg::PointCloud2::SharedPtr pc) {
+            this->callbackMultiPointCloud(idx, pc);
+          },
+          multi_sub_opt);
+      this->multi_lidar_subs.push_back(sub);
+    }
+
+    const double rate = std::max(1.0, this->fusion_rate_);
+    this->fusion_timer = this->create_wall_timer(
+        std::chrono::duration<double>(1.0 / rate),
+        std::bind(&dlio::OdomNode::callbackMultiSourceFusion, this),
+        this->lidar_cb_group);
+
+    RCLCPP_INFO(
+        this->get_logger(),
+        "DLIO multi-source mode active: %zu topics @ %.1f Hz (tf_extrinsics=%s, "
+        "range=[%.2f, %.2f]m, per_src_voxel=%.2fm)",
+        this->pointcloud_topics_.size(), rate,
+        this->use_tf_extrinsics_ ? "true" : "false", this->min_range_,
+        this->max_range_, this->per_source_voxel_res_);
+  }
 
   this->imu_cb_group =
       this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -219,6 +259,23 @@ void dlio::OdomNode::getParams() {
                       "base_link");
   dlio::declare_param(this, "frames/lidar", this->lidar_frame, "lidar");
   dlio::declare_param(this, "frames/imu", this->imu_frame, "imu");
+  dlio::declare_param(this, "frames/publishExtrinsicTf",
+                      this->publish_extrinsic_tf_, true);
+
+  // Multi-source & TF2 point cloud ingestion
+  dlio::declare_param(this, "pointcloud/topics", this->pointcloud_topics_,
+                      std::vector<std::string>{});
+  dlio::declare_param(this, "pointcloud/useTfExtrinsics",
+                      this->use_tf_extrinsics_, false);
+  dlio::declare_param(this, "pointcloud/fusion/rate", this->fusion_rate_, 10.0);
+  dlio::declare_param(this, "pointcloud/fusion/maxAge", this->fusion_max_age_,
+                      0.25);
+  dlio::declare_param(this, "pointcloud/fusion/minSources",
+                      this->fusion_min_sources_, 1);
+  dlio::declare_param(this, "pointcloud/fusion/motionCompensate",
+                      this->fusion_motion_compensate_, true);
+  dlio::declare_param(this, "pointcloud/fusion/maxClockSkew",
+                      this->fusion_max_clock_skew_, 0.5);
 
   // Deskew Flag
   dlio::declare_param(this, "pointcloud/deskew", this->deskew_, true);
@@ -252,10 +309,18 @@ void dlio::OdomNode::getParams() {
   dlio::declare_param(this, "odom/preprocessing/cropBoxFilter/size",
                       this->crop_size_, 1.0);
 
-  // Voxel Grid Filter
+  // Voxel Grid Filter & Depth-Camera LiDAR-Like Preprocessing
   dlio::declare_param(this, "pointcloud/voxelize", this->vf_use_, true);
   dlio::declare_param(this, "odom/preprocessing/voxelFilter/res", this->vf_res_,
                       0.05);
+  dlio::declare_param(this, "odom/preprocessing/minRange", this->min_range_,
+                      0.0);
+  dlio::declare_param(this, "odom/preprocessing/maxRange", this->max_range_,
+                      0.0);
+  dlio::declare_param(this, "odom/preprocessing/perSourceVoxelRes",
+                      this->per_source_voxel_res_, 0.0);
+  dlio::declare_param(this, "odom/preprocessing/maxPointsPerScan",
+                      this->max_points_per_scan_, 0);
 
   // Adaptive Parameters
   dlio::declare_param(this, "adaptive", this->adaptive_params_, true);
@@ -518,42 +583,52 @@ void dlio::OdomNode::publishToROS(
 
   br->sendTransform(transformStamped);
 
-  // transform: baselink to imu
-  transformStamped.header.stamp = imu_stamp_snapshot;
-  transformStamped.header.frame_id = this->baselink_frame;
-  transformStamped.child_frame_id = this->imu_frame;
+  // Only broadcast static sensor extrinsics when explicitly requested and
+  // child frames differ from baselink (avoids TF loops/conflicts with URDF).
+  if (this->publish_extrinsic_tf_ && this->imu_frame != this->baselink_frame) {
+    // transform: baselink to imu
+    transformStamped.header.stamp = imu_stamp_snapshot;
+    transformStamped.header.frame_id = this->baselink_frame;
+    transformStamped.child_frame_id = this->imu_frame;
 
-  transformStamped.transform.translation.x = this->extrinsics.baselink2imu.t[0];
-  transformStamped.transform.translation.y = this->extrinsics.baselink2imu.t[1];
-  transformStamped.transform.translation.z = this->extrinsics.baselink2imu.t[2];
+    transformStamped.transform.translation.x =
+        this->extrinsics.baselink2imu.t[0];
+    transformStamped.transform.translation.y =
+        this->extrinsics.baselink2imu.t[1];
+    transformStamped.transform.translation.z =
+        this->extrinsics.baselink2imu.t[2];
 
-  Eigen::Quaternionf q(this->extrinsics.baselink2imu.R);
-  transformStamped.transform.rotation.w = q.w();
-  transformStamped.transform.rotation.x = q.x();
-  transformStamped.transform.rotation.y = q.y();
-  transformStamped.transform.rotation.z = q.z();
+    Eigen::Quaternionf q(this->extrinsics.baselink2imu.R);
+    transformStamped.transform.rotation.w = q.w();
+    transformStamped.transform.rotation.x = q.x();
+    transformStamped.transform.rotation.y = q.y();
+    transformStamped.transform.rotation.z = q.z();
 
-  br->sendTransform(transformStamped);
+    br->sendTransform(transformStamped);
+  }
 
-  // transform: baselink to lidar
-  transformStamped.header.stamp = imu_stamp_snapshot;
-  transformStamped.header.frame_id = this->baselink_frame;
-  transformStamped.child_frame_id = this->lidar_frame;
+  if (this->publish_extrinsic_tf_ &&
+      this->lidar_frame != this->baselink_frame) {
+    // transform: baselink to lidar
+    transformStamped.header.stamp = imu_stamp_snapshot;
+    transformStamped.header.frame_id = this->baselink_frame;
+    transformStamped.child_frame_id = this->lidar_frame;
 
-  transformStamped.transform.translation.x =
-      this->extrinsics.baselink2lidar.t[0];
-  transformStamped.transform.translation.y =
-      this->extrinsics.baselink2lidar.t[1];
-  transformStamped.transform.translation.z =
-      this->extrinsics.baselink2lidar.t[2];
+    transformStamped.transform.translation.x =
+        this->extrinsics.baselink2lidar.t[0];
+    transformStamped.transform.translation.y =
+        this->extrinsics.baselink2lidar.t[1];
+    transformStamped.transform.translation.z =
+        this->extrinsics.baselink2lidar.t[2];
 
-  Eigen::Quaternionf qq(this->extrinsics.baselink2lidar.R);
-  transformStamped.transform.rotation.w = qq.w();
-  transformStamped.transform.rotation.x = qq.x();
-  transformStamped.transform.rotation.y = qq.y();
-  transformStamped.transform.rotation.z = qq.z();
+    Eigen::Quaternionf qq(this->extrinsics.baselink2lidar.R);
+    transformStamped.transform.rotation.w = qq.w();
+    transformStamped.transform.rotation.x = qq.x();
+    transformStamped.transform.rotation.y = qq.y();
+    transformStamped.transform.rotation.z = qq.z();
 
-  br->sendTransform(transformStamped);
+    br->sendTransform(transformStamped);
+  }
 }
 
 void dlio::OdomNode::publishCloud(
@@ -630,6 +705,42 @@ void dlio::OdomNode::getScanFromROS(
   std::vector<int> idx;
   original_scan_->is_dense = false;
   pcl::removeNaNFromPointCloud(*original_scan_, *original_scan_, idx);
+
+  // Optional spherical range filter (useful for depth cameras).
+  if (this->min_range_ > 0.0 || this->max_range_ > 0.0) {
+    const float min_r2 = static_cast<float>(this->min_range_ * this->min_range_);
+    const float max_r2 =
+        (this->max_range_ > 0.0)
+            ? static_cast<float>(this->max_range_ * this->max_range_)
+            : -1.0f;
+    pcl::PointCloud<PointType>::Ptr range_filtered =
+        std::make_shared<pcl::PointCloud<PointType>>();
+    range_filtered->points.reserve(original_scan_->points.size());
+    for (const auto &pt : original_scan_->points) {
+      const float r2 = pt.x * pt.x + pt.y * pt.y + pt.z * pt.z;
+      if (r2 < min_r2 || (max_r2 > 0.0f && r2 > max_r2)) {
+        continue;
+      }
+      range_filtered->points.push_back(pt);
+    }
+    range_filtered->width =
+        static_cast<std::uint32_t>(range_filtered->points.size());
+    range_filtered->height = 1;
+    range_filtered->is_dense = true;
+    original_scan_ = range_filtered;
+  }
+
+  // Optional TF2 transform into baselink_frame for single-topic depth cameras.
+  if (this->use_tf_extrinsics_ && !original_scan_->empty()) {
+    Eigen::Matrix4f T_base_from_src = Eigen::Matrix4f::Identity();
+    if (!this->getCachedTransformToBaseLink(pc->header.frame_id,
+                                            T_base_from_src)) {
+      original_scan_->clear();
+    } else if (!T_base_from_src.isIdentity(1e-5f)) {
+      pcl::transformPointCloud(*original_scan_, *original_scan_,
+                               T_base_from_src);
+    }
+  }
 
   // Crop Box Filter
   this->crop.setInputCloud(original_scan_);
@@ -719,8 +830,11 @@ void dlio::OdomNode::preprocessPoints() {
 
     pcl::PointCloud<PointType>::Ptr deskewed_scan_ =
         std::make_shared<pcl::PointCloud<PointType>>();
-    pcl::transformPointCloud(*this->original_scan, *deskewed_scan_,
-                             this->T_prior * this->extrinsics.baselink2lidar_T);
+    const Eigen::Matrix4f T_scan =
+        this->use_tf_extrinsics_
+            ? this->T_prior
+            : (this->T_prior * this->extrinsics.baselink2lidar_T);
+    pcl::transformPointCloud(*this->original_scan, *deskewed_scan_, T_scan);
     this->deskewed_scan = deskewed_scan_;
     this->deskew_status = false;
   }
@@ -938,6 +1052,345 @@ void dlio::OdomNode::initializeDLIO() {
   std::cout << std::endl << " DLIO initialized!" << std::endl;
 }
 
+bool dlio::OdomNode::getCachedTransformToBaseLink(
+    const std::string &source_frame, Eigen::Matrix4f &T_out) {
+  if (source_frame.empty() || source_frame == this->baselink_frame) {
+    T_out = Eigen::Matrix4f::Identity();
+    return true;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(this->tf_cache_mutex_);
+    const auto it = this->tf_cache_.find(source_frame);
+    if (it != this->tf_cache_.end()) {
+      T_out = it->second;
+      return true;
+    }
+  }
+
+  try {
+    const auto tf = this->tf_buffer_.lookupTransform(
+        this->baselink_frame, source_frame, tf2::TimePointZero);
+    Eigen::Quaternionf q(static_cast<float>(tf.transform.rotation.w),
+                         static_cast<float>(tf.transform.rotation.x),
+                         static_cast<float>(tf.transform.rotation.y),
+                         static_cast<float>(tf.transform.rotation.z));
+    q.normalize();
+
+    Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+    T.block<3, 3>(0, 0) = q.toRotationMatrix();
+    T(0, 3) = static_cast<float>(tf.transform.translation.x);
+    T(1, 3) = static_cast<float>(tf.transform.translation.y);
+    T(2, 3) = static_cast<float>(tf.transform.translation.z);
+
+    {
+      std::lock_guard<std::mutex> lock(this->tf_cache_mutex_);
+      this->tf_cache_[source_frame] = T;
+    }
+    RCLCPP_INFO(this->get_logger(),
+                "Cached TF %s -> %s: t=[%.4f, %.4f, %.4f]",
+                source_frame.c_str(), this->baselink_frame.c_str(), T(0, 3),
+                T(1, 3), T(2, 3));
+    T_out = T;
+    return true;
+  } catch (const tf2::TransformException &ex) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 3000,
+                         "Waiting for TF %s -> %s: %s", source_frame.c_str(),
+                         this->baselink_frame.c_str(), ex.what());
+    return false;
+  }
+}
+
+void dlio::OdomNode::callbackMultiPointCloud(
+    std::size_t source_idx,
+    const sensor_msgs::msg::PointCloud2::SharedPtr pc) {
+  if (!pc || pc->data.empty() || pc->point_step == 0) {
+    return;
+  }
+
+  std::size_t x_off = 0, y_off = 0, z_off = 0;
+  bool has_x = false, has_y = false, has_z = false;
+  for (const auto &field : pc->fields) {
+    if (field.datatype != sensor_msgs::msg::PointField::FLOAT32) {
+      continue;
+    }
+    if (field.name == "x") {
+      x_off = field.offset;
+      has_x = true;
+    } else if (field.name == "y") {
+      y_off = field.offset;
+      has_y = true;
+    } else if (field.name == "z") {
+      z_off = field.offset;
+      has_z = true;
+    }
+  }
+  if (!has_x || !has_y || !has_z) {
+    return;
+  }
+
+  Eigen::Matrix4f T = Eigen::Matrix4f::Identity();
+  if (this->use_tf_extrinsics_) {
+    if (!this->getCachedTransformToBaseLink(pc->header.frame_id, T)) {
+      return;
+    }
+  }
+
+  const std::size_t num_points =
+      static_cast<std::size_t>(pc->width) * static_cast<std::size_t>(pc->height);
+  const std::size_t max_off = std::max({x_off, y_off, z_off}) + sizeof(float);
+  if (pc->point_step < max_off) {
+    return;
+  }
+
+  auto cloud = std::make_shared<pcl::PointCloud<PointType>>();
+  cloud->points.reserve(std::min<std::size_t>(num_points, 32768));
+
+  const float min_r2 = static_cast<float>(this->min_range_ * this->min_range_);
+  const float max_r2 =
+      (this->max_range_ > 0.0)
+          ? static_cast<float>(this->max_range_ * this->max_range_)
+          : -1.0f;
+  const uint8_t *base_ptr = pc->data.data();
+  const std::size_t data_size = pc->data.size();
+  const std::size_t step = pc->point_step;
+
+  for (std::size_t i = 0; i < num_points; ++i) {
+    const std::size_t offset = i * step;
+    if (offset + max_off > data_size) {
+      break;
+    }
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    std::memcpy(&x, base_ptr + offset + x_off, sizeof(float));
+    std::memcpy(&y, base_ptr + offset + y_off, sizeof(float));
+    std::memcpy(&z, base_ptr + offset + z_off, sizeof(float));
+
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+      continue;
+    }
+
+    const float r2 = x * x + y * y + z * z;
+    if (r2 < min_r2 || (max_r2 > 0.0f && r2 > max_r2)) {
+      continue;
+    }
+
+    PointType pt;
+    pt.x = T(0, 0) * x + T(0, 1) * y + T(0, 2) * z + T(0, 3);
+    pt.y = T(1, 0) * x + T(1, 1) * y + T(1, 2) * z + T(1, 3);
+    pt.z = T(2, 0) * x + T(2, 1) * y + T(2, 2) * z + T(2, 3);
+    pt.intensity = 0.0f;
+    cloud->points.push_back(pt);
+  }
+
+  if (cloud->points.empty()) {
+    return;
+  }
+
+  cloud->width = static_cast<std::uint32_t>(cloud->points.size());
+  cloud->height = 1;
+  cloud->is_dense = true;
+
+  if (this->per_source_voxel_res_ > 0.0) {
+    auto filtered = std::make_shared<pcl::PointCloud<PointType>>();
+    pcl::VoxelGrid<PointType> local_vg;
+    const float leaf = static_cast<float>(this->per_source_voxel_res_);
+    local_vg.setLeafSize(leaf, leaf, leaf);
+    local_vg.setInputCloud(cloud);
+    local_vg.filter(*filtered);
+    cloud = filtered;
+  }
+
+  const rclcpp::Time rx_now = this->now();
+  rclcpp::Time stamp(pc->header.stamp);
+  if (stamp.nanoseconds() <= 0) {
+    stamp = rx_now;
+  } else if (this->fusion_max_clock_skew_ > 0.0 &&
+             std::abs((rx_now - stamp).seconds()) >
+                 this->fusion_max_clock_skew_) {
+    RCLCPP_WARN_THROTTLE(
+        this->get_logger(), *this->get_clock(), 5000,
+        "Clock skew %.3fs detected on source '%s' (> %.2fs); using local "
+        "receive timestamp. Sync host clocks with chrony/NTP for best accuracy.",
+        (rx_now - stamp).seconds(), this->pointcloud_topics_[source_idx].c_str(),
+        this->fusion_max_clock_skew_);
+    stamp = rx_now;
+  }
+
+  std::lock_guard<std::mutex> lock(this->sources_mutex_);
+  auto &slot = this->source_clouds_[source_idx];
+  slot.cloud = cloud;
+  slot.stamp = stamp;
+  slot.rx_time = rx_now;
+  slot.seq += 1;
+  slot.valid = true;
+}
+
+void dlio::OdomNode::callbackMultiSourceFusion() {
+  const double then = this->now().seconds();
+  const rclcpp::Time now = this->now();
+
+  struct ActiveSource {
+    pcl::PointCloud<PointType>::ConstPtr cloud;
+    rclcpp::Time stamp;
+  };
+
+  std::vector<ActiveSource> active;
+  active.reserve(this->source_clouds_.size());
+  std::vector<std::uint64_t> snapshot_seqs(this->source_clouds_.size(), 0);
+  bool has_new_data = false;
+  rclcpp::Time ref_stamp(0, 0, RCL_ROS_TIME);
+
+  {
+    std::lock_guard<std::mutex> lock(this->sources_mutex_);
+    for (std::size_t i = 0; i < this->source_clouds_.size(); ++i) {
+      const auto &slot = this->source_clouds_[i];
+      snapshot_seqs[i] = slot.seq;
+      if (!slot.valid || !slot.cloud || slot.cloud->empty()) {
+        continue;
+      }
+      const double age = (now - slot.rx_time).seconds();
+      if (age > this->fusion_max_age_) {
+        continue;
+      }
+      if (slot.seq != this->last_fused_seqs_[i]) {
+        has_new_data = true;
+      }
+      active.push_back({slot.cloud, slot.stamp});
+      if (slot.stamp > ref_stamp) {
+        ref_stamp = slot.stamp;
+      }
+    }
+  }
+
+  if (!has_new_data ||
+      static_cast<int>(active.size()) < std::max(1, this->fusion_min_sources_)) {
+    return;
+  }
+
+  const double ref_stamp_sec = ref_stamp.seconds();
+  if (this->first_valid_scan && ref_stamp_sec <= this->prev_scan_stamp + 1e-4) {
+    return;
+  }
+
+  this->last_fused_seqs_ = snapshot_seqs;
+
+  // Snapshot vehicle state & IMU coverage bounds for optional rigid motion
+  // compensation between non-genlocked cameras.
+  Eigen::Quaternionf state_q_snap = Eigen::Quaternionf::Identity();
+  Eigen::Vector3f state_p_snap = Eigen::Vector3f::Zero();
+  Eigen::Vector3f state_v_snap = Eigen::Vector3f::Zero();
+  bool can_motion_comp =
+      this->fusion_motion_compensate_ && this->first_valid_scan &&
+      this->imu_calibrated;
+  double imu_oldest = 0.0;
+  double imu_newest = 0.0;
+  if (can_motion_comp) {
+    {
+      std::lock_guard<std::mutex> state_lock(this->geo.mtx);
+      state_q_snap = this->state.q;
+      state_p_snap = this->state.p;
+      state_v_snap = this->state.v.lin.w;
+    }
+    {
+      std::lock_guard<std::mutex> imu_lock(this->mtx_imu);
+      if (this->imu_buffer.size() >= 2) {
+        imu_oldest = this->imu_buffer.back().stamp;
+        imu_newest = this->imu_buffer.front().stamp;
+      } else {
+        can_motion_comp = false;
+      }
+    }
+  }
+
+  pcl::PointCloud<PointType>::Ptr merged =
+      std::make_shared<pcl::PointCloud<PointType>>();
+  std::size_t total_pts = 0;
+  for (const auto &src : active) {
+    total_pts += src.cloud->points.size();
+  }
+  merged->points.reserve(total_pts);
+
+  for (const auto &src : active) {
+    const double src_sec = src.stamp.seconds();
+    const double dt_k = ref_stamp_sec - src_sec;
+    Eigen::Matrix4f T_ref_from_src = Eigen::Matrix4f::Identity();
+
+    if (can_motion_comp && dt_k > 1e-4 && dt_k < 0.25 &&
+        src_sec > imu_oldest && ref_stamp_sec <= imu_newest) {
+      auto frames = this->integrateImu(src_sec, state_q_snap, state_p_snap,
+                                       state_v_snap, {ref_stamp_sec});
+      if (!frames.empty()) {
+        Eigen::Matrix4f T_w_src = Eigen::Matrix4f::Identity();
+        T_w_src.block<3, 3>(0, 0) = state_q_snap.toRotationMatrix();
+        T_w_src.block<3, 1>(0, 3) = state_p_snap;
+        T_ref_from_src = frames.back().inverse() * T_w_src;
+      }
+    }
+
+    if (T_ref_from_src.isIdentity(1e-5f)) {
+      merged->points.insert(merged->points.end(), src.cloud->points.begin(),
+                            src.cloud->points.end());
+    } else {
+      for (const auto &pt : src.cloud->points) {
+        PointType wp = pt;
+        wp.x = T_ref_from_src(0, 0) * pt.x + T_ref_from_src(0, 1) * pt.y +
+               T_ref_from_src(0, 2) * pt.z + T_ref_from_src(0, 3);
+        wp.y = T_ref_from_src(1, 0) * pt.x + T_ref_from_src(1, 1) * pt.y +
+               T_ref_from_src(1, 2) * pt.z + T_ref_from_src(1, 3);
+        wp.z = T_ref_from_src(2, 0) * pt.x + T_ref_from_src(2, 1) * pt.y +
+               T_ref_from_src(2, 2) * pt.z + T_ref_from_src(2, 3);
+        merged->points.push_back(wp);
+      }
+    }
+  }
+
+  merged->width = static_cast<std::uint32_t>(merged->points.size());
+  merged->height = 1;
+  merged->is_dense = true;
+
+  // Apply near-body crop box in baselink_frame.
+  if (this->crop_size_ > 0.0 && !merged->empty()) {
+    this->crop.setInputCloud(merged);
+    this->crop.filter(*merged);
+  }
+
+  // Optional uniform point count cap to bound GICP runtime.
+  if (this->max_points_per_scan_ > 0 &&
+      static_cast<int>(merged->points.size()) > this->max_points_per_scan_) {
+    auto capped = std::make_shared<pcl::PointCloud<PointType>>();
+    const std::size_t out_n = static_cast<std::size_t>(this->max_points_per_scan_);
+    const std::size_t in_n = merged->points.size();
+    capped->points.reserve(out_n);
+    for (std::size_t i = 0; i < out_n; ++i) {
+      capped->points.push_back(merged->points[(i * in_n) / out_n]);
+    }
+    capped->width = static_cast<std::uint32_t>(out_n);
+    capped->height = 1;
+    capped->is_dense = true;
+    merged = capped;
+  }
+
+  std::unique_lock<decltype(this->main_loop_running_mutex)> lock(
+      main_loop_running_mutex);
+  this->main_loop_running = true;
+  lock.unlock();
+
+  if (this->first_scan_stamp == 0.) {
+    this->first_scan_stamp = ref_stamp_sec;
+  }
+
+  if (!this->dlio_initialized) {
+    this->initializeDLIO();
+  }
+
+  this->scan_header_stamp = ref_stamp;
+  this->original_scan = merged;
+  this->sensor = dlio::SensorType::UNKNOWN;
+  this->deskew_ = false;
+
+  this->processCurrentScan(then);
+}
+
 void dlio::OdomNode::callbackPointCloud(
     const sensor_msgs::msg::PointCloud2::SharedPtr pc) {
 
@@ -959,6 +1412,11 @@ void dlio::OdomNode::callbackPointCloud(
 
   // Convert incoming scan into DLIO format
   this->getScanFromROS(pc);
+
+  this->processCurrentScan(then);
+}
+
+void dlio::OdomNode::processCurrentScan(double then) {
 
   if (this->original_scan->empty()) {
     RCLCPP_WARN(this->get_logger(), "Ignoring an empty point cloud");
@@ -1043,9 +1501,12 @@ void dlio::OdomNode::callbackPointCloud(
   }
 
   // Update time stamps
-  this->lidar_rates.push_back(1. / (this->scan_stamp - this->prev_scan_stamp));
-  if (this->lidar_rates.size() > 100) {
-    this->lidar_rates.erase(this->lidar_rates.begin());
+  const double scan_dt_actual = this->scan_stamp - this->prev_scan_stamp;
+  if (scan_dt_actual > 1e-6) {
+    this->lidar_rates.push_back(1. / scan_dt_actual);
+    if (this->lidar_rates.size() > 100) {
+      this->lidar_rates.erase(this->lidar_rates.begin());
+    }
   }
   this->prev_scan_stamp = this->scan_stamp;
   this->elapsed_time = this->scan_stamp - this->first_scan_stamp;
@@ -1212,7 +1673,7 @@ void dlio::OdomNode::callbackImu(
   } else {
 
     double dt = imu_stamp_secs - this->prev_imu_stamp;
-    if (dt == 0) {
+    if (dt <= 0.) {
       dt = 1.0 / 200.0;
     }
 
@@ -1691,7 +2152,7 @@ dlio::OdomNode::transformImu(const sensor_msgs::msg::Imu::SharedPtr &imu_raw) {
   double dt = imu_stamp_secs - prev_stamp;
   prev_stamp = imu_stamp_secs;
 
-  if (dt == 0) {
+  if (dt <= 0.) {
     dt = 1.0 / 200.0;
   }
 

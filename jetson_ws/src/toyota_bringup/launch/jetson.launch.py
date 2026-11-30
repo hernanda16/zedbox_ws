@@ -3,6 +3,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -103,15 +104,39 @@ def generate_launch_description():
         ],
     )
 
+    action_pcl_merger = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bringup_share, 'launch', 'pcl_merger.launch.py')
+        ),
+        condition=IfCondition(LaunchConfiguration('use_pcl_merger')),
+        launch_arguments={
+            'config_file': LaunchConfiguration('pcl_merger_config'),
+            'node_name': 'jetson_pcl_merger',
+            'use_sim_time': 'false',
+        }.items(),
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             'zenoh_config',
             default_value=os.path.join(bringup_share, 'config', 'zenoh_jetson.json5'),
             description='Zenoh configuration for the Jetson subscriber bridge',
         ),
+        DeclareLaunchArgument(
+            'use_pcl_merger',
+            default_value='true',
+            choices=['true', 'false'],
+            description='Merge and voxelize astra_01 + astra_02 into /jetson/lidar_cloud at 30 Hz',
+        ),
+        DeclareLaunchArgument(
+            'pcl_merger_config',
+            default_value=os.path.join(bringup_share, 'config', 'jetson_pcl_merger.yaml'),
+            description='YAML config for Jetson Orin Orbbec pointcloud_merger',
+        ),
         action_zenoh,
         tf_camera_1_to_base_link,
         tf_camera_2_to_base_link,
         GroupAction(actions=[action_camera_1], scoped=True),
         GroupAction(actions=[action_camera_2], scoped=True),
+        action_pcl_merger,
     ])
