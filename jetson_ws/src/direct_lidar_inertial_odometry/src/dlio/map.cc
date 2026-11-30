@@ -63,8 +63,10 @@ void dlio::MapNode::callbackKeyframe(const sensor_msgs::msg::PointCloud2::ConstS
   // save filtered keyframe to map for rviz
   *this->dlio_map += *keyframe_pcl;
 
-  // publish full map
-  if (this->dlio_map->points.size() == this->dlio_map->width * this->dlio_map->height) {
+  // publish full map only when a subscriber (e.g. RViz) is listening
+  if (this->map_pub->get_subscription_count() > 0 &&
+      this->dlio_map->points.size() ==
+          this->dlio_map->width * this->dlio_map->height) {
     sensor_msgs::msg::PointCloud2 map_ros;
     pcl::toROSMsg(*this->dlio_map, map_ros);
     map_ros.header.stamp = this->now();

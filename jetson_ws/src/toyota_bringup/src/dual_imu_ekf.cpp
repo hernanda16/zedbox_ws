@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -74,7 +75,8 @@ public:
         {"/zed_01/zed_node/imu/data", "/zed_02/zed_node/imu/data"});
     this->declare_parameter<std::string>("output_topic", "/zed_rig/imu/fused");
     this->declare_parameter<std::string>("target_frame", "base_link");
-    this->declare_parameter<double>("max_publish_rate", 200.0);
+    this->declare_parameter<double>("publish_rate", 150.0);
+    this->declare_parameter<double>("max_publish_rate", 0.0);
     this->declare_parameter<double>("imu_timeout_sec", 0.25);
 
     // Process noise spectral densities (per second)
@@ -111,7 +113,15 @@ public:
     imu_topics_ = this->get_parameter("imu_topics").as_string_array();
     output_topic_ = this->get_parameter("output_topic").as_string();
     target_frame_ = this->get_parameter("target_frame").as_string();
-    max_publish_rate_ = this->get_parameter("max_publish_rate").as_double();
+    publish_rate_ = this->get_parameter("publish_rate").as_double();
+    const double legacy_rate =
+        this->get_parameter("max_publish_rate").as_double();
+    if (publish_rate_ <= 0.0 && legacy_rate > 0.0) {
+      publish_rate_ = legacy_rate;
+    }
+    if (publish_rate_ <= 0.0) {
+      publish_rate_ = 150.0;
+    }
     imu_timeout_sec_ = this->get_parameter("imu_timeout_sec").as_double();
 
     q_gyro_ = this->get_parameter("process_noise_gyro").as_double();
@@ -166,27 +176,45 @@ public:
 
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(tf_buffer_);
 
-    // Publish RELIABLE so both SensorDataQoS (DLIO) and RELIABLE subscribers
+    // Publish RELIABLE so both best-effort (DLIO) and RELIABLE subscribers
     // (ros2 CLI / Zenoh) connect cleanly.
     const auto pub_qos =
-        rclcpp::QoS(rclcpp::KeepLast(10)).reliable().durability_volatile();
+        rclcpp::QoS(rclcpp::KeepLast(20)).reliable().durability_volatile();
     imu_pub_ =
         this->create_publisher<sensor_msgs::msg::Imu>(output_topic_, pub_qos);
 
-    const auto sub_qos = rclcpp::SensorDataQoS();
+    imu_cb_group_ = this->create_callback_group(
+        rclcpp::CallbackGroupType::MutuallyExclusive);
+    pub_cb_group_ = this->create_callback_group(
+        rclcpp::CallbackGroupType::MutuallyExclusive);
+
+    auto sub_opt = rclcpp::SubscriptionOptions();
+    sub_opt.callback_group = imu_cb_group_;
+    // ZED X (GMSL2) delivers IMU samples in per-frame batches; KeepLast(50)
+    // prevents queue overflow (SensorDataQoS defaults to KeepLast(5)).
+    const auto sub_qos =
+        rclcpp::QoS(rclcpp::KeepLast(50)).best_effort().durability_volatile();
     for (std::size_t idx = 0; idx < imu_topics_.size(); ++idx) {
       auto sub = this->create_subscription<sensor_msgs::msg::Imu>(
           imu_topics_[idx], sub_qos,
           [this, idx](const sensor_msgs::msg::Imu::SharedPtr msg) {
             this->handleImu(idx, msg);
-          });
+          },
+          sub_opt);
       imu_subs_.push_back(sub);
     }
 
-    RCLCPP_INFO(this->get_logger(),
-                "Dual-IMU EKF started: %zu inputs -> %s (frame: %s, max %.1f Hz)",
-                imu_topics_.size(), output_topic_.c_str(),
-                target_frame_.c_str(), max_publish_rate_);
+    const auto period_ns = std::chrono::nanoseconds(
+        static_cast<std::int64_t>(std::llround(1e9 / publish_rate_)));
+    pub_timer_ = this->create_wall_timer(
+        period_ns, std::bind(&DualImuEkfNode::publishTimerCallback, this),
+        pub_cb_group_);
+
+    RCLCPP_INFO(
+        this->get_logger(),
+        "Dual-IMU EKF started: %zu inputs -> %s (frame: %s, fixed %.1f Hz)",
+        imu_topics_.size(), output_topic_.c_str(), target_frame_.c_str(),
+        publish_rate_);
   }
 
 private:
@@ -250,6 +278,17 @@ private:
     rclcpp::Time stamp(msg->header.stamp);
     if (stamp.nanoseconds() <= 0) {
       stamp = rx_now;
+    }
+
+    // Track gentle offset between ZED IMU header clock and local ROS clock so
+    // the fixed-rate 200 Hz timer stamps match ZED point clouds accurately.
+    const double sample_offset_sec = (stamp - rx_now).seconds();
+    if (!clock_offset_initialized_) {
+      clock_offset_sec_ = sample_offset_sec;
+      clock_offset_initialized_ = true;
+    } else {
+      clock_offset_sec_ =
+          0.99 * clock_offset_sec_ + 0.01 * sample_offset_sec;
     }
 
     last_rx_time_[idx] = rx_now;
@@ -326,7 +365,6 @@ private:
       }
       initialized_ = true;
       num_updates_ = 1;
-      publishFusedImu(stamp);
       return;
     }
 
@@ -475,50 +513,73 @@ private:
     if (active_imus >= 2) {
       ++dual_imu_updates_;
     }
-
-    publishFusedImu(last_filter_stamp_);
   }
 
-  void publishFusedImu(const rclcpp::Time &stamp) {
-    if (has_published_) {
-      const double min_period =
-          (max_publish_rate_ > 0.0) ? (1.0 / max_publish_rate_) : 0.0;
-      const double since_pub = (stamp - last_pub_stamp_).seconds();
-      if (since_pub < min_period) {
+  void publishTimerCallback() {
+    const rclcpp::Time now = this->get_clock()->now();
+
+    Eigen::Matrix<double, 12, 1> x_snap;
+    Eigen::Matrix<double, 12, 12> P_snap;
+    Eigen::Quaterniond q_snap;
+    double offset_sec = 0.0;
+
+    {
+      std::lock_guard<std::mutex> lock(ekf_mutex_);
+      if (!initialized_) {
         return;
       }
+
+      bool any_fresh = false;
+      for (std::size_t i = 0; i < imu_topics_.size(); ++i) {
+        if (rx_seen_[i] &&
+            (now - last_rx_time_[i]).seconds() <= imu_timeout_sec_) {
+          any_fresh = true;
+          break;
+        }
+      }
+      if (!any_fresh) {
+        return;
+      }
+
+      x_snap = x_;
+      P_snap = P_;
+      q_snap = q_wb_;
+      offset_sec = clock_offset_initialized_ ? clock_offset_sec_ : 0.0;
     }
 
-    rclcpp::Time pub_stamp = stamp;
+    const std::int64_t offset_ns =
+        static_cast<std::int64_t>(std::llround(offset_sec * 1e9));
+    rclcpp::Time pub_stamp(now.nanoseconds() + offset_ns, RCL_ROS_TIME);
     if (has_published_ && pub_stamp <= last_pub_stamp_) {
-      pub_stamp = last_pub_stamp_ + rclcpp::Duration(0, 1000);  // +1 us monotonic
+      pub_stamp =
+          last_pub_stamp_ + rclcpp::Duration(0, 1000);  // +1 us monotonic
     }
 
     sensor_msgs::msg::Imu out;
     out.header.stamp = pub_stamp;
     out.header.frame_id = target_frame_;
 
-    out.orientation.w = q_wb_.w();
-    out.orientation.x = q_wb_.x();
-    out.orientation.y = q_wb_.y();
-    out.orientation.z = q_wb_.z();
+    out.orientation.w = q_snap.w();
+    out.orientation.x = q_snap.x();
+    out.orientation.y = q_snap.y();
+    out.orientation.z = q_snap.z();
     out.orientation_covariance = {1e-2, 0.0, 0.0,
                                   0.0, 1e-2, 0.0,
                                   0.0, 0.0, 1e-1};
 
-    out.angular_velocity.x = x_[0];
-    out.angular_velocity.y = x_[1];
-    out.angular_velocity.z = x_[2];
+    out.angular_velocity.x = x_snap[0];
+    out.angular_velocity.y = x_snap[1];
+    out.angular_velocity.z = x_snap[2];
 
-    out.linear_acceleration.x = x_[3];
-    out.linear_acceleration.y = x_[4];
-    out.linear_acceleration.z = x_[5];
+    out.linear_acceleration.x = x_snap[3];
+    out.linear_acceleration.y = x_snap[4];
+    out.linear_acceleration.z = x_snap[5];
 
     for (int r = 0; r < 3; ++r) {
       for (int c = 0; c < 3; ++c) {
         const std::size_t k = static_cast<std::size_t>(r * 3 + c);
-        out.angular_velocity_covariance[k] = P_(r, c);
-        out.linear_acceleration_covariance[k] = P_(3 + r, 3 + c);
+        out.angular_velocity_covariance[k] = P_snap(r, c);
+        out.linear_acceleration_covariance[k] = P_snap(3 + r, 3 + c);
       }
     }
 
@@ -531,7 +592,7 @@ private:
   std::vector<std::string> imu_topics_;
   std::string output_topic_;
   std::string target_frame_;
-  double max_publish_rate_ = 200.0;
+  double publish_rate_ = 150.0;
   double imu_timeout_sec_ = 0.25;
 
   double q_gyro_ = 15.0;
@@ -558,8 +619,11 @@ private:
   // ROS interfaces
   tf2_ros::Buffer tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  rclcpp::CallbackGroup::SharedPtr imu_cb_group_;
+  rclcpp::CallbackGroup::SharedPtr pub_cb_group_;
   std::vector<rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr> imu_subs_;
   rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_pub_;
+  rclcpp::TimerBase::SharedPtr pub_timer_;
 
   // Filter state
   std::mutex ekf_mutex_;
@@ -570,6 +634,8 @@ private:
 
   bool initialized_ = false;
   bool has_published_ = false;
+  bool clock_offset_initialized_ = false;
+  double clock_offset_sec_ = 0.0;
   int num_updates_ = 0;
   int dual_imu_updates_ = 0;
   rclcpp::Time last_filter_stamp_{0, 0, RCL_ROS_TIME};
@@ -586,7 +652,10 @@ int main(int argc, char **argv) {
   rclcpp::init(argc, argv);
   try {
     auto node = std::make_shared<DualImuEkfNode>();
-    rclcpp::spin(node);
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),
+                                                      2);
+    executor.add_node(node);
+    executor.spin();
   } catch (const std::exception &ex) {
     RCLCPP_FATAL(rclcpp::get_logger("dual_imu_ekf"), "Fatal error: %s",
                  ex.what());

@@ -163,6 +163,7 @@ private:
   std::mutex sources_mutex_;
   std::vector<SourceCloud> source_clouds_;
   std::vector<std::uint64_t> last_fused_seqs_;
+  std::vector<rclcpp::Time> last_ingest_times_;
 
   // ROS Msgs
   nav_msgs::msg::Odometry odom_ros;

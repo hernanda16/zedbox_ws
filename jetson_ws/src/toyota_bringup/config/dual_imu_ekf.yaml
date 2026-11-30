@@ -6,20 +6,19 @@
     output_topic: /zed_rig/imu/fused
     target_frame: base_link
 
-    # Match 200 Hz ZED IMU publishing while enforcing strictly monotonic stamps.
-    max_publish_rate: 200.0
+    # Dedicated fixed-rate 150.0 Hz wall timer matches real ~160 Hz ZED IMU
+    # cadence without oversampling while keeping strictly monotonic timestamps.
+    publish_rate: 150.0
     imu_timeout_sec: 0.25
 
-    # Process noise spectral densities (per second).
-    # Keep gyro/accel Q responsive so real vehicle maneuvers have minimal lag;
-    # keep relative bias Q small to track slow thermal bias drift between IMUs.
-    process_noise_gyro: 15.0
-    process_noise_accel: 120.0
+    # Process noise spectral densities (per second) tuned for smooth <= 20 km/h
+    # vehicle motion with minimal lag and low jitter.
+    process_noise_gyro: 10.0
+    process_noise_accel: 80.0
     process_noise_rel_gyro_bias: 1.0e-5
     process_noise_rel_accel_bias: 1.0e-4
 
-    # Realistic MEMS + vibration/mounting variance floors (ZED SDK reports very
-    # tight datasheet covariance that would otherwise trigger false outliers).
+    # Realistic MEMS + vibration/mounting variance floors.
     default_gyro_var: 4.0e-4
     default_accel_var: 2.5e-2
     min_gyro_var: 1.0e-4

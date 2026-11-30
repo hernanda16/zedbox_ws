@@ -60,10 +60,14 @@ dlio::OdomNode::OdomNode()
                   std::placeholders::_1),
         lidar_sub_opt);
   } else {
+    // Keep camera ingestion on a single MutuallyExclusive group so at most one
+    // executor thread preprocesses clouds and IMU/GICP threads are never starved.
     this->multi_lidar_cb_group =
-        this->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+        this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     this->source_clouds_.resize(this->pointcloud_topics_.size());
     this->last_fused_seqs_.assign(this->pointcloud_topics_.size(), 0);
+    this->last_ingest_times_.assign(this->pointcloud_topics_.size(),
+                                    rclcpp::Time(0, 0, RCL_ROS_TIME));
 
     auto multi_sub_opt = rclcpp::SubscriptionOptions();
     multi_sub_opt.callback_group = this->multi_lidar_cb_group;
@@ -96,8 +100,10 @@ dlio::OdomNode::OdomNode()
       this->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   auto imu_sub_opt = rclcpp::SubscriptionOptions();
   imu_sub_opt.callback_group = this->imu_cb_group;
+  const auto imu_sub_qos =
+      rclcpp::QoS(rclcpp::KeepLast(50)).best_effort().durability_volatile();
   this->imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(
-      "imu", rclcpp::SensorDataQoS(),
+      "imu", imu_sub_qos,
       std::bind(&dlio::OdomNode::callbackImu, this, std::placeholders::_1),
       imu_sub_opt);
 
@@ -635,6 +641,10 @@ void dlio::OdomNode::publishCloud(
     pcl::PointCloud<PointType>::ConstPtr published_cloud,
     Eigen::Matrix4f T_cloud) {
 
+  if (this->deskewed_pub->get_subscription_count() == 0) {
+    return;
+  }
+
   if (this->wait_until_move_) {
     if (this->length_traversed < 0.1) {
       return;
@@ -676,7 +686,10 @@ void dlio::OdomNode::publishKeyframe(
   this->kf_pose_ros.header.frame_id = this->odom_frame;
   this->kf_pose_pub->publish(this->kf_pose_ros);
 
-  // publish keyframe scan for map
+  // publish keyframe scan for map only when subscribed (saves loopback load)
+  if (this->kf_cloud_pub->get_subscription_count() == 0) {
+    return;
+  }
   if (this->vf_use_) {
     if (kf.second->points.size() == kf.second->width * kf.second->height) {
       sensor_msgs::msg::PointCloud2 keyframe_cloud_ros;
@@ -1108,6 +1121,19 @@ void dlio::OdomNode::callbackMultiPointCloud(
     return;
   }
 
+  // Throttle per-source preprocessing to match fusion_rate_ so faster cameras
+  // (e.g. 30 Hz streams) don't waste CPU on frames that won't be fused.
+  const rclcpp::Time ingest_now = this->now();
+  const double min_ingest_period =
+      (this->fusion_rate_ > 0.0) ? (0.75 / this->fusion_rate_) : 0.0;
+  if (min_ingest_period > 0.0 &&
+      this->last_ingest_times_[source_idx].nanoseconds() > 0 &&
+      (ingest_now - this->last_ingest_times_[source_idx]).seconds() <
+          min_ingest_period) {
+    return;
+  }
+  this->last_ingest_times_[source_idx] = ingest_now;
+
   std::size_t x_off = 0, y_off = 0, z_off = 0;
   bool has_x = false, has_y = false, has_z = false;
   for (const auto &field : pc->fields) {
@@ -1264,6 +1290,15 @@ void dlio::OdomNode::callbackMultiSourceFusion() {
 
   if (!has_new_data ||
       static_cast<int>(active.size()) < std::max(1, this->fusion_min_sources_)) {
+    if (!this->first_valid_scan) {
+      RCLCPP_INFO_THROTTLE(
+          this->get_logger(), *this->get_clock(), 3000,
+          "Waiting for multi-source scans (active=%zu/%d, imu_rx=%s, "
+          "imu_cal=%s)...",
+          active.size(), std::max(1, this->fusion_min_sources_),
+          this->first_imu_received ? "yes" : "no",
+          this->imu_calibrated ? "yes" : "no");
+    }
     return;
   }
 
@@ -2737,6 +2772,7 @@ void dlio::OdomNode::debug() {
 
   // Print to terminal
   printf("\033[2J\033[1;1H");
+  fflush(stdout);
 
   std::cout
       << std::endl

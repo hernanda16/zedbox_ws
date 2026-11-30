@@ -17,16 +17,16 @@ Quick lookup for packages, launch files, topics, and build commands across **ZED
 ## Core Topics & Frames
 
 - **ZED Box Local Sensors**
-  - `/zed_01/zed_node/point_cloud/cloud_registered` (`zed_01_left_camera_frame`, 30 Hz `COMPACT` 448×256)
-  - `/zed_02/zed_node/point_cloud/cloud_registered` (`zed_02_left_camera_frame`, 30 Hz `COMPACT` 448×256)
+  - `/zed_01/zed_node/point_cloud/cloud_registered` (`zed_01_left_camera_frame`, 15 Hz `REDUCED` 224×128)
+  - `/zed_02/zed_node/point_cloud/cloud_registered` (`zed_02_left_camera_frame`, 15 Hz `REDUCED` 224×128)
   - `/zed_01/zed_node/imu/data` (`zed_01_imu_link`, 200 Hz)
   - `/zed_02/zed_node/imu/data` (`zed_02_imu_link`, 200 Hz)
 - **ZED Box Fused Outputs**
-  - `/zed_rig/imu/fused` (`base_link`, 200 Hz `sensor_msgs/msg/Imu`, gravity preserved, lever-arm compensated)
-  - `/zedbox/lidar_cloud` (`base_link`, optional 30 Hz merged & voxelized ZED cloud)
+  - `/zed_rig/imu/fused` (`base_link`, fixed 150.0 Hz `sensor_msgs/msg/Imu`, gravity preserved, lever-arm compensated)
+  - `/zedbox/lidar_cloud` (`base_link`, optional 15 Hz merged & voxelized ZED cloud)
   - `/dlio/odom_node/odom`, `/dlio/odom_node/pose`, `/dlio/odom_node/path`, `/dlio/map_node/map`, TF `odom -> base_link`
 - **Jetson Orin → ZED Box (via Zenoh)**
-  - `/jetson/lidar_cloud` (`base_link`, 30 Hz XYZ-only voxelized cloud merged from `astra_01` + `astra_02`)
+  - `/jetson/lidar_cloud` (`base_link`, 15 Hz XYZ-only voxelized cloud merged from `astra_01` + `astra_02`)
   - `/tf_static`
 
 ## Zenoh Configuration Files

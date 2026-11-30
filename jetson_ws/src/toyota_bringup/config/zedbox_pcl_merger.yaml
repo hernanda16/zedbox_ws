@@ -8,7 +8,7 @@
     output_topic: /zedbox/lidar_cloud
     target_frame: base_link
 
-    publish_rate: 30.0
+    publish_rate: 15.0
     max_age_sec: 0.25
     min_sources: 1
 

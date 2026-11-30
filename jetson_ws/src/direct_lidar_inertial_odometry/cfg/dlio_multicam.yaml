@@ -26,7 +26,7 @@
       - /jetson/lidar_cloud
       # - /realsense/depth/color/points  # Uncomment when RealSense is enabled
 
-    pointcloud/fusion/rate: 10.0
+    pointcloud/fusion/rate: 15.0
     pointcloud/fusion/maxAge: 0.25
     pointcloud/fusion/minSources: 1
     pointcloud/fusion/motionCompensate: true

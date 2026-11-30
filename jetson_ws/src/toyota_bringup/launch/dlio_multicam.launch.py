@@ -40,6 +40,12 @@ def generate_launch_description():
             description='Path to multi-camera DLIO tuning parameters YAML',
         ),
         DeclareLaunchArgument(
+            'use_map_node',
+            default_value='true',
+            choices=['true', 'false'],
+            description='Launch dlio_map_node alongside dlio_odom_node',
+        ),
+        DeclareLaunchArgument(
             'use_sim_time',
             default_value='false',
             choices=['true', 'false'],
@@ -50,6 +56,7 @@ def generate_launch_description():
             executable='dlio_odom_node',
             name='dlio_odom_node',
             output='screen',
+            emulate_tty=True,
             parameters=[
                 LaunchConfiguration('dlio_yaml'),
                 LaunchConfiguration('params_yaml'),
@@ -70,6 +77,7 @@ def generate_launch_description():
             executable='dlio_map_node',
             name='dlio_map_node',
             output='screen',
+            condition=IfCondition(LaunchConfiguration('use_map_node')),
             parameters=[
                 LaunchConfiguration('dlio_yaml'),
                 LaunchConfiguration('params_yaml'),

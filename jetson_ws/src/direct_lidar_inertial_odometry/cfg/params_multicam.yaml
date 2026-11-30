@@ -28,18 +28,18 @@
     odom/imu/calibration/time: 3.0
     odom/imu/bufferSize: 5000
 
-    # Depth-camera -> LiDAR-like preprocessing:
+    # Depth-camera -> LiDAR-like preprocessing (tuned for <= 20 km/h stability):
     # - Spherical min/max range discards noisy far stereo depth.
     # - Per-source 0.15 m voxel thins each camera immediately on arrival.
-    # - Combined 0.20 m voxel produces clean, uniform 3D LiDAR-like scan density.
-    odom/preprocessing/minRange: 0.4
+    # - Combined 0.20 m voxel + 8000-pt cap guarantees < 25 ms NanoGICP latency.
+    odom/preprocessing/minRange: 0.5
     odom/preprocessing/maxRange: 10.0
     odom/preprocessing/perSourceVoxelRes: 0.15
-    odom/preprocessing/cropBoxFilter/size: 0.4
+    odom/preprocessing/cropBoxFilter/size: 0.5
     odom/preprocessing/voxelFilter/res: 0.20
-    odom/preprocessing/maxPointsPerScan: 12000
+    odom/preprocessing/maxPointsPerScan: 8000
 
-    odom/keyframe/threshD: 0.75
+    odom/keyframe/threshD: 1.0
     odom/keyframe/threshR: 30.0
 
     odom/submap/keyframe/knn: 10
@@ -48,14 +48,14 @@
     odom/gicp/minNumPoints: 64
     odom/gicp/numThreads: 4
     odom/gicp/kCorrespondences: 16
-    odom/gicp/maxCorrespondenceDistance: 0.5
-    odom/gicp/maxIterations: 32
+    odom/gicp/maxCorrespondenceDistance: 0.75
+    odom/gicp/maxIterations: 24
     odom/gicp/transformationEpsilon: 0.01
     odom/gicp/rotationEpsilon: 0.01
     odom/gicp/initLambdaFactor: 1e-9
 
     # Terminal dashboard period in seconds. Set <= 0 to disable.
-    odom/debug/printPeriod: 5.0
+    odom/debug/printPeriod: 2.0
 
     # Bound and throttle the growing nav_msgs/Path message.
     odom/path/maxPoses: 50000

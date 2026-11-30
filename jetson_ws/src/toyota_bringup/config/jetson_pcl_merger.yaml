@@ -8,8 +8,8 @@
     output_topic: /jetson/lidar_cloud
     target_frame: base_link
 
-    # Match ZED 30 Hz camera stream while skipping duplicate/stale frames.
-    publish_rate: 30.0
+    # Match stabilized 15 Hz ZED/DLIO cadence while skipping duplicate/stale frames.
+    publish_rate: 15.0
     max_age_sec: 0.25
     min_sources: 1
 
