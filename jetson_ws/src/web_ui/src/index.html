@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Obstacle Detection Visualizer</title>
+    <link rel="stylesheet" href="./index.css">
+    <script src="./roslib.min.js"></script>
+</head>
+
+<body>
+    <header class="header">
+        <div>
+            <div class="header-title">Obstacle Detection Visualizer</div>
+            <div class="header-subtitle">PCL CropBox / ROS 2 PointCloud2</div>
+        </div>
+        <div id="connection-status" class="connection-status disconnected">ROS bridge disconnected</div>
+    </header>
+
+    <main class="main-layout">
+        <section class="viewer-card">
+            <div class="viewer-toolbar">
+                <div>
+                    <div class="section-title">Point Cloud</div>
+                    <div id="cloud-frame" class="muted-text">Frame: -</div>
+                </div>
+                <div class="toolbar-actions">
+                    <button id="reset-view" class="button secondary">Reset view</button>
+                    <button id="toggle-grid" class="button secondary">Grid</button>
+                </div>
+            </div>
+
+            <div class="canvas-wrap">
+                <canvas id="point-cloud-canvas"></canvas>
+                <div id="viewer-placeholder" class="viewer-placeholder">
+                    Menunggu PointCloud2...
+                </div>
+                <div class="legend">
+                    <span><i class="legend-dot normal"></i>Normal</span>
+                    <span><i class="legend-dot obstacle"></i>Obstacle</span>
+                    <span><i class="legend-box"></i>Cropbox</span>
+                </div>
+            </div>
+
+            <div class="viewer-footer">
+                <div class="stat-card">
+                    <span class="stat-label">Normal points</span>
+                    <strong id="normal-count">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Obstacle points</span>
+                    <strong id="obstacle-count">0</strong>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Cloud rate</span>
+                    <strong id="cloud-rate">0 Hz</strong>
+                </div>
+            </div>
+        </section>
+
+        <aside class="control-card">
+            <div class="section-title">Cropbox control</div>
+            <p class="muted-text">
+                Perubahan dikirim ke parameter node secara runtime.
+            </p>
+
+            <div class="field">
+                <label for="crop-frame">Crop frame</label>
+                <input id="crop-frame" type="text" value="zed_left_camera_frame">
+            </div>
+
+            <div class="axis-group">
+                <div class="axis-title">X</div>
+                <div class="axis-fields">
+                    <div class="field">
+                        <label for="min-x">Min</label>
+                        <input id="min-x" type="number" step="0.1" value="0.0">
+                    </div>
+                    <div class="field">
+                        <label for="max-x">Max</label>
+                        <input id="max-x" type="number" step="0.1" value="5.0">
+                    </div>
+                </div>
+            </div>
+
+            <div class="axis-group">
+                <div class="axis-title">Y</div>
+                <div class="axis-fields">
+                    <div class="field">
+                        <label for="min-y">Min</label>
+                        <input id="min-y" type="number" step="0.1" value="-5.0">
+                    </div>
+                    <div class="field">
+                        <label for="max-y">Max</label>
+                        <input id="max-y" type="number" step="0.1" value="5.0">
+                    </div>
+                </div>
+            </div>
+
+            <div class="axis-group">
+                <div class="axis-title">Z</div>
+                <div class="axis-fields">
+                    <div class="field">
+                        <label for="min-z">Min</label>
+                        <input id="min-z" type="number" step="0.1" value="-1.5">
+                    </div>
+                    <div class="field">
+                        <label for="max-z">Max</label>
+                        <input id="max-z" type="number" step="0.1" value="1.5">
+                    </div>
+                </div>
+            </div>
+
+            <div class="axis-group">
+                <div class="axis-title">Pitch</div>
+                <div class="axis-fields">
+                    <div class="field">
+                        <label for="cropbox-pitch">Rotation Y (deg)</label>
+                        <input id="cropbox-pitch" type="number" step="1" value="0">
+                    </div>
+                </div>
+            </div>
+
+            <div class="axis-fields compact-fields">
+                <div class="field">
+                    <label for="display-voxel-size">Voxel input (m)</label>
+                    <input id="display-voxel-size" type="number" min="0.01" step="0.01" value="0.20">
+                </div>
+                <div class="field">
+                    <label for="max-display-points">Max points</label>
+                    <input id="max-display-points" type="number" min="1" step="1000" value="20000">
+                </div>
+                <div class="field">
+                    <label for="processing-rate">Process rate (Hz)</label>
+                    <input id="processing-rate" type="number" min="0" step="1" value="10">
+                </div>
+            </div>
+
+            <button id="apply-parameters" class="button primary full-width">Apply parameters</button>
+            <div id="parameter-status" class="parameter-status">Parameter belum dibaca dari node.</div>
+
+            <div class="help-box">
+                <strong>Mouse control</strong>
+                <span>Left drag: orbit pada axis XYZ</span>
+                <span>Middle drag: pan layar</span>
+                <span>Scroll: zoom</span>
+            </div>
+        </aside>
+    </main>
+
+    <script src="./index.js"></script>
+</body>
+
+</html>

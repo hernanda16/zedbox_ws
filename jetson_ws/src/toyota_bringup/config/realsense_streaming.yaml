@@ -1,0 +1,22 @@
+# D455, USB 3: target 720p/30 Hz for depth and a separate RGB image.
+/**:
+  ros__parameters:
+    enable_color: true
+    enable_depth: true
+    rgb_camera.color_profile: '1280x720x30'
+    rgb_camera.color_format: 'RGB8'
+    depth_module.depth_profile: '1280x720x30'
+    depth_module.depth_format: 'Z16'
+    # Keep color/depth independent: XYZ clouds do not need color synchronization.
+    enable_sync: false
+    align_depth.enable: false
+    # 1280x720 -> 640x360 depth/cloud; RGB remains 1280x720.
+    decimation_filter.enable: true
+    decimation_filter.filter_magnitude: 2
+    # Preserve the filter name already used on this ARM64 device.
+    # If the installed driver exposes pointcloud.*, rename this prefix accordingly.
+    pointcloud__neon_.enable: true
+    # RS2_STREAM_ANY = 0: XYZ only; RGB travels on its own image topic.
+    pointcloud__neon_.stream_filter: 0
+    pointcloud__neon_.allow_no_texture_points: true
+    pointcloud__neon_.ordered_pc: false

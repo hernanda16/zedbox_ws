@@ -1,0 +1,26 @@
+{
+    "mode": "router",
+    "listen": {
+        "endpoints": ["tcp/0.0.0.0:7447"]
+    },
+    "scouting": {
+        "multicast": {
+            "enabled": false
+        }
+    },
+    "plugins": {
+        "ros2dds": {
+            "allow": {
+                "publishers": [],
+                "subscribers": [
+                    "^/zed_01/zed_node/point_cloud/cloud_registered$",
+                    "^/zed_02/zed_node/point_cloud/cloud_registered$",
+                    "^/realsense/depth/color/points$",
+                    "^/realsense/color/image_raw$",
+                    "^/realsense/color/camera_info$",
+                    "^/tf_static$"
+                ]
+            }
+        }
+    }
+}
